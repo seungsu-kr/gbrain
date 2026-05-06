@@ -296,6 +296,7 @@ export class PostgresEngine implements BrainEngine {
 
   // Pages CRUD
   async getPage(slug: string, opts?: { sourceId?: string; includeDeleted?: boolean }): Promise<Page | null> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const includeDeleted = opts?.includeDeleted === true;
     const sourceId = opts?.sourceId;
@@ -342,11 +343,13 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async deletePage(slug: string): Promise<void> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     await sql`DELETE FROM pages WHERE slug = ${slug}`;
   }
 
   async softDeletePage(slug: string, opts?: { sourceId?: string }): Promise<{ slug: string } | null> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const sourceId = opts?.sourceId;
     // Idempotent-as-null contract: only flip rows that are currently active.
@@ -362,6 +365,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async restorePage(slug: string, opts?: { sourceId?: string }): Promise<boolean> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const sourceId = opts?.sourceId;
     const sourceCondition = sourceId ? sql`AND source_id = ${sourceId}` : sql``;
@@ -431,6 +435,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async resolveSlugs(partial: string): Promise<string[]> {
+    partial = validateSlug(partial);
     const sql = this.sql;
 
     // Try exact match first
@@ -771,6 +776,13 @@ export class PostgresEngine implements BrainEngine {
 
   // Chunks
   async upsertChunks(slug: string, chunks: ChunkInput[]): Promise<void> {
+    // putPage normalizes slug via validateSlug() (lowercase) before INSERT,
+    // but upsertChunks and most other slug-receiving methods historically
+    // did not — a caller passing original-case slug hit a case-sensitive
+    // SELECT mismatch and threw "Page not found", rolling back the whole
+    // transaction. Normalize uniformly to enforce the lowercase invariant
+    // documented in utils.ts:23. See test/engine-slug-normalization.test.ts.
+    slug = validateSlug(slug);
     const sql = this.sql;
 
     // Get page_id
@@ -860,6 +872,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getChunks(slug: string): Promise<Chunk[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const rows = await sql`
       SELECT cc.* FROM content_chunks cc
@@ -895,6 +908,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async deleteChunks(slug: string): Promise<void> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     await sql`
       DELETE FROM content_chunks
@@ -912,6 +926,9 @@ export class PostgresEngine implements BrainEngine {
     originSlug?: string,
     originField?: string,
   ): Promise<void> {
+    from = validateSlug(from);
+    to = validateSlug(to);
+    if (originSlug) originSlug = validateSlug(originSlug);
     const sql = this.sql;
     // Pre-check existence so we can throw a clear error (ON CONFLICT DO UPDATE
     // returns 0 rows when source SELECT is empty, indistinguishable from missing page).
@@ -940,6 +957,13 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async addLinksBatch(links: LinkBatchInput[]): Promise<number> {
+    // BL #037: normalize slug fields per-entry to enforce lowercase invariant
+    links = links.map(l => ({
+      ...l,
+      from_slug: validateSlug(l.from_slug),
+      to_slug: validateSlug(l.to_slug),
+      origin_slug: l.origin_slug ? validateSlug(l.origin_slug) : l.origin_slug,
+    }));
     if (links.length === 0) return 0;
     const sql = this.sql;
     // unnest() pattern: 7 array-typed bound parameters regardless of batch size.
@@ -979,6 +1003,8 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async removeLink(from: string, to: string, linkType?: string, linkSource?: string): Promise<void> {
+    from = validateSlug(from);
+    to = validateSlug(to);
     const sql = this.sql;
     // Build up filters dynamically. linkType + linkSource are independent
     // optional constraints; all four combinations are valid.
@@ -1014,6 +1040,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getLinks(slug: string): Promise<Link[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const rows = await sql`
       SELECT f.slug as from_slug, t.slug as to_slug,
@@ -1029,6 +1056,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getBacklinks(slug: string): Promise<Link[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const rows = await sql`
       SELECT f.slug as from_slug, t.slug as to_slug,
@@ -1074,6 +1102,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async traverseGraph(slug: string, depth: number = 5): Promise<GraphNode[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     // Cycle prevention: visited array tracks page IDs already in the path.
     const rows = await sql`
@@ -1122,6 +1151,7 @@ export class PostgresEngine implements BrainEngine {
     slug: string,
     opts?: { depth?: number; linkType?: string; direction?: 'in' | 'out' | 'both' },
   ): Promise<GraphPath[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const depth = opts?.depth ?? 5;
     const direction = opts?.direction ?? 'out';
@@ -1220,6 +1250,8 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getBacklinkCounts(slugs: string[]): Promise<Map<string, number>> {
+    // BL #037: normalize input slugs to enforce lowercase invariant
+    slugs = slugs.map(s => validateSlug(s));
     const result = new Map<string, number>();
     if (slugs.length === 0) return result;
     for (const s of slugs) result.set(s, 0);
@@ -1256,6 +1288,7 @@ export class PostgresEngine implements BrainEngine {
 
   // Tags
   async addTag(slug: string, tag: string): Promise<void> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     // Verify page exists before attempting insert (ON CONFLICT DO NOTHING
     // swallows the "already tagged" case, but we still need to detect missing pages)
@@ -1269,6 +1302,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async removeTag(slug: string, tag: string): Promise<void> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     await sql`
       DELETE FROM tags
@@ -1278,6 +1312,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getTags(slug: string): Promise<string[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const rows = await sql`
       SELECT tag FROM tags
@@ -1293,6 +1328,7 @@ export class PostgresEngine implements BrainEngine {
     entry: TimelineInput,
     opts?: { skipExistenceCheck?: boolean },
   ): Promise<void> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     if (!opts?.skipExistenceCheck) {
       const exists = await sql`SELECT 1 FROM pages WHERE slug = ${slug}`;
@@ -1312,6 +1348,8 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async addTimelineEntriesBatch(entries: TimelineBatchInput[]): Promise<number> {
+    // BL #037: normalize slug per-entry
+    entries = entries.map(e => ({ ...e, slug: validateSlug(e.slug) }));
     if (entries.length === 0) return 0;
     const sql = this.sql;
     const slugs = entries.map(e => e.slug);
@@ -1333,6 +1371,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getTimeline(slug: string, opts?: TimelineOpts): Promise<TimelineEntry[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const limit = opts?.limit || 100;
 
@@ -1365,6 +1404,7 @@ export class PostgresEngine implements BrainEngine {
 
   // Raw data
   async putRawData(slug: string, source: string, data: object): Promise<void> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const result = await sql`
       INSERT INTO raw_data (page_id, source, data)
@@ -1379,6 +1419,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getRawData(slug: string, source?: string): Promise<RawData[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     let rows;
     if (source) {
@@ -1432,6 +1473,7 @@ export class PostgresEngine implements BrainEngine {
 
   // Versions
   async createVersion(slug: string): Promise<PageVersion> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const rows = await sql`
       INSERT INTO page_versions (page_id, compiled_truth, frontmatter)
@@ -1444,6 +1486,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getVersions(slug: string): Promise<PageVersion[]> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     const rows = await sql`
       SELECT pv.* FROM page_versions pv
@@ -1455,6 +1498,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async revertToVersion(slug: string, versionId: number): Promise<void> {
+    slug = validateSlug(slug);
     const sql = this.sql;
     await sql`
       UPDATE pages SET
@@ -1610,6 +1654,7 @@ export class PostgresEngine implements BrainEngine {
 
   // Sync
   async updateSlug(oldSlug: string, newSlug: string): Promise<void> {
+    oldSlug = validateSlug(oldSlug);
     newSlug = validateSlug(newSlug);
     const sql = this.sql;
     await sql`UPDATE pages SET slug = ${newSlug}, updated_at = now() WHERE slug = ${oldSlug}`;
@@ -1644,6 +1689,7 @@ export class PostgresEngine implements BrainEngine {
   }
 
   async getChunksWithEmbeddings(slug: string): Promise<Chunk[]> {
+    slug = validateSlug(slug);
     const conn = this.sql;
     const rows = await conn`
       SELECT cc.* FROM content_chunks cc
